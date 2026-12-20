@@ -595,6 +595,7 @@ tasks:
           AWS_PROFILE: '{{.AWS_PROFILE}}'
           LOCAL_IRSA_STATE_ROOT: '{{.LOCAL_IRSA_STATE_ROOT}}'
       - task: manifests:apply
+      - kubectl --context kind-{{.KIND_CLUSTER}} apply -k app/operator/config/kind
       - task: local-irsa:bind-controller
         vars:
           LOCAL_IRSA_NAME: '{{.LOCAL_IRSA_NAME}}'

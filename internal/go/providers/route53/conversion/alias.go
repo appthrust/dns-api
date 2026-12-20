@@ -1,6 +1,12 @@
 package conversion
 
-import "strings"
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"strings"
+)
 
 var route53CanonicalHostedZones = map[string]string{
 	// Application Load Balancers and Classic Load Balancers.
@@ -95,10 +101,29 @@ func route53CanonicalHostedZone(hostname string) string {
 	return ""
 }
 
-func normalizeRoute53AliasDNSName(hostname string) string {
-	trimmed := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
-	if route53CanonicalHostedZone(trimmed) != "" && !strings.HasPrefix(trimmed, "dualstack.") {
-		trimmed = "dualstack." + trimmed
+// AmazonProvidedDNS can synthesize IPv6 addresses for IPv4-only targets
+// when DNS64 is enabled on the controller's subnet.
+var dns64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+
+func (h *Handler) aliasAddressFamilies(ctx context.Context, target string) (ipv4, ipv6 bool, err error) {
+	// A combined lookup may silently return partial results on a resolver
+	// error. Only a negative answer may withdraw a previously published family.
+	for _, network := range []string{"ip4", "ip6"} {
+		addresses, err := h.resolver.LookupNetIP(ctx, network, target)
+		if err != nil {
+			var dnsErr *net.DNSError
+			if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+				continue
+			}
+			return false, false, err
+		}
+		for _, address := range addresses {
+			if address.Unmap().Is4() {
+				ipv4 = true
+			} else if !dns64Prefix.Contains(address) {
+				ipv6 = true
+			}
+		}
 	}
-	return trimmed + "."
+	return ipv4, ipv6, nil
 }

@@ -267,6 +267,39 @@ func TestZoneReconcilerUpsertsRoute53AliasRecordSet(t *testing.T) {
 		t.Fatalf("upserted alias = %#v", upserted.Alias)
 	}
 }
+func TestZoneReconcilerRemovesStaleDualstackPrefixFromManagedAlias(t *testing.T) {
+	const name = "alias.apps.example.com."
+	const target = "k8s-public-123456.ap-northeast-1.elb.amazonaws.com."
+	provider := newFakeProvider()
+	provider.zones["Z000001"] = HostedZone{
+		ID:              "Z000001",
+		Name:            "apps.example.com",
+		CallerReference: "dns-api:11111111-2222-3333-4444-555555555555",
+	}
+	provider.records[recordKey("Z000001", name, dnsv1alpha1.RecordTypeA)] = RecordSetResource{
+		HostedZoneID: "Z000001", Name: name, Type: dnsv1alpha1.RecordTypeA,
+		Alias: &route53v1alpha1.Route53AliasTarget{
+			DNSName: "dualstack." + target, HostedZoneID: "Z14GRHDCWA56QT", EvaluateTargetHealth: true,
+		},
+	}
+	recordSet := route53AliasARecordSet("app", "alias")
+	recordSet.Spec.Options = runtime.RawExtension{Raw: []byte(`{"alias":{"dnsName":"` + target + `","hostedZoneID":"Z14GRHDCWA56QT","evaluateTargetHealth":true}}`)}
+	setRecordSetStatusData(t, recordSet, route53v1alpha1.Route53RecordSetStatusData{
+		HostedZoneID: "Z000001", RecordName: name, RecordType: "A",
+	})
+	cl := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(route53RecordSetObjects(t, recordSet)...).
+		WithStatusSubresource(&dnsv1alpha1.Zone{}, &dnsv1alpha1.RecordSet{}, &dnsv1alpha1.ZoneClass{}, &route53v1alpha1.Route53Identity{}, &dnsv1alpha1.ZoneUnit{}).
+		Build()
+	r := &ZoneReconciler{Client: cl, Provider: provider}
+	if _, err := reconcileRoute53AndProject(t, t.Context(), cl, r, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "app", Name: "apps-example-com"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(provider.upserted) != 1 || provider.upserted[0].Alias == nil || provider.upserted[0].Alias.DNSName != target || len(provider.deletedRRs) != 0 {
+		t.Fatalf("want in-place A alias correction, got upserts=%#v deletes=%#v", provider.upserted, provider.deletedRRs)
+	}
+}
+
 func TestZoneReconcilerAdoptsMatchingRoute53AliasRecordSet(t *testing.T) {
 	ctx := context.Background()
 	scheme := testScheme(t)

@@ -93,7 +93,7 @@ func route53RecordSetEqual(a, b RecordSetResource) bool {
 		return false
 	}
 	if a.Alias != nil && b.Alias != nil {
-		if normalizeRoute53AliasDNSNameForCompare(a.Alias.DNSName) != normalizeRoute53AliasDNSNameForCompare(b.Alias.DNSName) ||
+		if !route53AliasTargetMatches(a.Alias.DNSName, b.Alias.DNSName) ||
 			normalizeHostedZoneID(a.Alias.HostedZoneID) != normalizeHostedZoneID(b.Alias.HostedZoneID) ||
 			a.Alias.EvaluateTargetHealth != b.Alias.EvaluateTargetHealth {
 			return false
@@ -112,13 +112,13 @@ func route53RecordSetEqual(a, b RecordSetResource) bool {
 	return slices.Equal(aValues, bValues)
 }
 
-func normalizeRoute53AliasDNSNameForCompare(name string) string {
-	normalized := normalizeRoute53RecordName(name)
-	withoutDualstack := strings.TrimPrefix(normalized, "dualstack.")
-	if withoutDualstack != normalized && isRoute53ELBAliasDNSName(withoutDualstack) {
-		return withoutDualstack
-	}
-	return normalized
+func route53AliasTargetMatches(observed, desired string) bool {
+	observed = normalizeRoute53RecordName(observed)
+	desired = normalizeRoute53RecordName(desired)
+	// Route 53 can return a bare ELB name for a requested dualstack alias.
+	// The reverse would hide a stale prefix after switching to IPv4 only.
+	return observed == desired ||
+		(strings.TrimPrefix(desired, "dualstack.") == observed && isRoute53ELBAliasDNSName(observed))
 }
 
 func isRoute53ELBAliasDNSName(name string) bool {

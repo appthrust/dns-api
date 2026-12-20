@@ -198,7 +198,8 @@ test(
     const testID = s.generateName("gw-");
     const domainName = `${testID}.dns-api.test`;
     const gatewayAddress = "k8s-public-123456.ap-northeast-1.elb.amazonaws.com";
-    const aliasDNSName = `${gatewayAddress}.`;
+    const aliasDNSName = `dualstack.${gatewayAddress}.`;
+    const ipv4GatewayAddress = "k8s-ipv4-123456.ap-northeast-1.elb.amazonaws.com";
     const aliasHostedZoneID = "Z14GRHDCWA56QT";
 
     await s.label(
@@ -485,6 +486,32 @@ test(
             aliasDNSName,
             aliasHostedZoneID,
           });
+        },
+      },
+      waitForRoute53,
+    );
+
+    s.when("the Gateway switches to an IPv4-only ELB");
+    await s.exec({
+      do: async ({ $ }) => {
+        await $`kubectl -n ${platform.name} patch gateway public --subresource=status --type=merge -p ${JSON.stringify({
+          status: { addresses: [{ type: "Hostname", value: ipv4GatewayAddress }] },
+        })}`;
+      },
+    });
+
+    s.then("Route 53 replaces the A alias and removes the stale AAAA alias");
+    await s.exec(
+      {
+        do: async () => {
+          await assertAliasRecordSetExists({
+            hostedZoneID,
+            recordName: `api.${domainName}.`,
+            type: "A",
+            aliasDNSName: `${ipv4GatewayAddress}.`,
+            aliasHostedZoneID,
+          });
+          await assertRecordSetAbsent(hostedZoneID, `api.${domainName}.`, "AAAA");
         },
       },
       waitForRoute53,

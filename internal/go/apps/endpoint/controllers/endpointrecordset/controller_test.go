@@ -157,6 +157,30 @@ func TestEndpointRecordSetApexWildcardAliasLifecycleSurvivesControllerRestart(t 
 	assertEndpointCondition(t, got.Status.Conditions, "Programmed", metav1.ConditionTrue, got.Generation)
 	assertEndpointCondition(t, got.Status.Conditions, "Ready", metav1.ConditionTrue, got.Generation)
 
+	// The same ELB is now reported as IPv4-only, without an ERS spec change.
+	// Update the existing A children and prune only their AAAA siblings.
+	restarted.conversionFunc = func(_ context.Context, _ *endpointv1alpha1.EndpointProviderCapability, input endpointv1alpha1.EndpointRecordSetConversionInput) ([]endpointv1alpha1.RecordSetSpecFragment, string, error) {
+		options := runtime.RawExtension{Raw: []byte(`{"alias":{"dnsName":"k8s-public-123456.ap-northeast-1.elb.amazonaws.com.","hostedZoneID":"Z14GRHDCWA56QT","evaluateTargetHealth":true}}`)}
+		return []endpointv1alpha1.RecordSetSpecFragment{{Type: endpointv1alpha1.EndpointRecordSetTypeA, Name: input.Name, Options: options}}, "", nil
+	}
+	reconcile(restarted)
+	for _, previous := range generated.Items {
+		var child dnsv1alpha1.RecordSet
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(&previous), &child)
+		if previous.Spec.Type == dnsv1alpha1.RecordTypeAAAA {
+			if !apierrors.IsNotFound(err) {
+				t.Fatalf("obsolete AAAA %s: want NotFound, got %v", previous.Name, err)
+			}
+			continue
+		}
+		if err != nil || child.Spec.Type != dnsv1alpha1.RecordTypeA || strings.Contains(string(child.Spec.Options.Raw), "dualstack.") {
+			t.Fatalf("A child %s not updated: %#v, err=%v", previous.Name, child.Spec, err)
+		}
+	}
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(endpointRecordSet), &got); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := k8sClient.Delete(ctx, &got); err != nil {
 		t.Fatalf("delete EndpointRecordSet: %v", err)
 	}

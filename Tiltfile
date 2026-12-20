@@ -46,7 +46,7 @@ k8s_yaml(kustomize_build('app/operator/config/namespace'))
 k8s_yaml(kustomize_build('app/operator/config/crd'))
 k8s_yaml(kustomize_build('app/operator/config/rbac'))
 k8s_yaml(kustomize_build('app/operator/config/provider'))
-k8s_yaml(kustomize_build('app/operator/config/manager'))
+k8s_yaml(kustomize_build('app/operator/config/kind'))
 k8s_yaml(kustomize_build('app/operator/config/webhook'))
 
 k8s_resource('dns-api-controller-manager', resource_deps=['dns-api-webhook-cert'])
