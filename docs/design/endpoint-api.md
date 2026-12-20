@@ -206,6 +206,15 @@ status:
 
 `spec.input` is an `EndpointRecordSetConversionInput`: one hostname from an `EndpointRecordSet`, the selected zone-relative record name, the selected Zone domain name, and endpoint targets. `status.output.fragments[]` is a non-empty list of `RecordSetSpecFragment`: Provider-converted fragments of `RecordSet.spec` before `zoneRef` and `provider` are attached.
 
+For Route 53 ELB aliases, the converter resolves the load balancer's own DNS
+name without `dualstack.` and publishes only the address families it observes.
+The example above assumes the target answers both A and AAAA. An IPv4-only
+target gets just an A alias to the bare name, even if the input had the prefix.
+DNS64 answers in `64:ff9b::/96` do not count as native IPv6. Network Load
+Balancer aliases use the bare name for both families. An unresolved target
+or temporary lookup failure is retryable and retains the existing records.
+Explicit CNAME conversion and literal IP targets do not require a DNS lookup.
+
 `RecordSetSpecFragment` contains `type`, `name`, `ttl`, `a`, `aaaa`, `cname`, and `options`. It does not contain `zoneRef`, `provider`, or `adoption`; the endpoint controller adds `zoneRef`, `provider`, and Zone-enabled adoption policy after selecting the Zone. The conversion API may choose record type, TTL, record body fields, and options. It must not change `name`.
 
 `status.uid` must equal `spec.uid`. `status.result.status` is `Success` or `Failure`. On `Success`, `status.output.fragments` is required and must have at least one item. On `Failure`, `status.output` is ignored.

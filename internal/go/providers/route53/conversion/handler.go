@@ -1,11 +1,13 @@
 package conversion
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	dnsv1alpha1 "github.com/appthrust/dns-api/pkg/go/api/dns/v1alpha1"
 	endpointconversionv1alpha1 "github.com/appthrust/dns-api/pkg/go/api/endpoint/conversion/v1alpha1"
@@ -21,10 +23,12 @@ const (
 	Resource  = "endpointrecordsetconversions"
 )
 
-type Handler struct{}
+type Handler struct {
+	resolver net.Resolver
+}
 
 func NewHandler() *Handler {
-	return &Handler{}
+	return &Handler{resolver: net.Resolver{PreferGo: true}}
 }
 
 func (h *Handler) Register(mux interface {
@@ -70,7 +74,7 @@ func (h *Handler) createConversion(w http.ResponseWriter, r *http.Request) {
 		Spec:       conversion.Spec,
 	}
 	response.Status.UID = conversion.Spec.UID
-	fragments, result := convertEndpoint(conversion.Spec.Input)
+	fragments, result := h.convertEndpoint(r.Context(), conversion.Spec.Input)
 	response.Status.Result = result
 	if len(fragments) > 0 {
 		response.Status.Output = &endpointv1alpha1.EndpointRecordSetConversionOutput{Fragments: fragments}
@@ -78,7 +82,7 @@ func (h *Handler) createConversion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, response)
 }
 
-func convertEndpoint(input endpointv1alpha1.EndpointRecordSetConversionInput) ([]endpointv1alpha1.RecordSetSpecFragment, endpointconversionv1alpha1.EndpointRecordSetConversionResult) {
+func (h *Handler) convertEndpoint(ctx context.Context, input endpointv1alpha1.EndpointRecordSetConversionInput) ([]endpointv1alpha1.RecordSetSpecFragment, endpointconversionv1alpha1.EndpointRecordSetConversionResult) {
 	if input.Name == "" {
 		return nil, failureResult("InvalidInput", "input.name is required", false)
 	}
@@ -120,7 +124,7 @@ func convertEndpoint(input endpointv1alpha1.EndpointRecordSetConversionInput) ([
 		if input.PreferredRecordType != "" {
 			return nil, failureResult("UnsupportedTarget", "preferredRecordType must be CNAME for a hostname target", false)
 		}
-		return route53AliasFragments(input.Name, hostnameTargets[0])
+		return h.route53AliasFragments(ctx, input.Name, hostnameTargets[0])
 	}
 	fragments := make([]endpointv1alpha1.RecordSetSpecFragment, 0, 2)
 	ttl := int32(300)
@@ -160,11 +164,23 @@ func route53CNAMEFragments(name, targetValue string) ([]endpointv1alpha1.RecordS
 	}}, successResult("Converted", "converted hostname endpoint target to Route 53 CNAME record set")
 }
 
-func route53AliasFragments(name, targetValue string) ([]endpointv1alpha1.RecordSetSpecFragment, endpointconversionv1alpha1.EndpointRecordSetConversionResult) {
-	target := normalizeRoute53AliasDNSName(targetValue)
+func (h *Handler) route53AliasFragments(ctx context.Context, name, targetValue string) ([]endpointv1alpha1.RecordSetSpecFragment, endpointconversionv1alpha1.EndpointRecordSetConversionResult) {
+	// dualstack. is Route 53 alias syntax, not evidence of IPv6 support.
+	target := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(targetValue)), "dualstack.")
+	target = strings.TrimSuffix(target, ".") + "."
 	hostedZoneID := route53CanonicalHostedZone(target)
 	if hostedZoneID == "" {
 		return nil, failureResult("UnsupportedTarget", fmt.Sprintf("Route 53 alias hosted zone ID is unknown for endpoint target %q", targetValue), false)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ipv4, ipv6, err := h.aliasAddressFamilies(ctx, target)
+	if err != nil || (!ipv4 && !ipv6) {
+		return nil, failureResult("TargetResolutionFailed", "could not determine ELB address families", true)
+	}
+	// NLB names use .elb.<region>.amazonaws.com and take no prefix.
+	if ipv6 && (strings.HasSuffix(target, ".elb.amazonaws.com.") || strings.HasSuffix(target, ".elb.amazonaws.com.cn.")) {
+		target = "dualstack." + target
 	}
 	options, err := json.Marshal(route53v1alpha1.Route53RecordSetOptions{
 		Alias: &route53v1alpha1.Route53AliasTarget{
@@ -176,14 +192,17 @@ func route53AliasFragments(name, targetValue string) ([]endpointv1alpha1.RecordS
 	if err != nil {
 		return nil, failureResult("InternalError", "failed to encode Route 53 alias options: "+err.Error(), true)
 	}
-	a := endpointv1alpha1.RecordSetSpecFragment{
-		Type:    endpointv1alpha1.EndpointRecordSetTypeA,
-		Name:    name,
-		Options: runtime.RawExtension{Raw: options},
+	fragment := endpointv1alpha1.RecordSetSpecFragment{Name: name, Options: runtime.RawExtension{Raw: options}}
+	fragments := make([]endpointv1alpha1.RecordSetSpecFragment, 0, 2)
+	if ipv4 {
+		fragment.Type = endpointv1alpha1.EndpointRecordSetTypeA
+		fragments = append(fragments, fragment)
 	}
-	aaaa := a
-	aaaa.Type = endpointv1alpha1.EndpointRecordSetTypeAAAA
-	return []endpointv1alpha1.RecordSetSpecFragment{a, aaaa}, successResult("Converted", "converted hostname endpoint target to Route 53 alias A and AAAA record sets")
+	if ipv6 {
+		fragment.Type = endpointv1alpha1.EndpointRecordSetTypeAAAA
+		fragments = append(fragments, fragment)
+	}
+	return fragments, successResult("Converted", "converted ELB address families to Route 53 aliases")
 }
 
 func appendUnique(items []string, item string) []string {
